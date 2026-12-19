@@ -28,7 +28,7 @@ ruby -Ilib examples/batch.rb
 
 ## Install
 
-The first release is a candidate. Until the RubyGems release is verified, use the [local packaging instructions](CONTRIBUTING.md). Once version 0.1.0 is available, add `gem "avatcado", "~> 0.1.0"` to your Gemfile and run `bundle install`, or install the gem directly.
+Add `gem "avatcado", "~> 0.1.0"` to your Gemfile and run `bundle install`, or install the gem directly.
 
 ```sh
 gem install avatcado --version 0.1.0
