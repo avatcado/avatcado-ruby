@@ -1,0 +1,14 @@
+.build/
+.bundle/
+vendor/
+pkg/
+tmp/
+*.gem
+*.pem
+*.key
+.env
+.env.*
+*.log
+Gemfile.lock
+.DS_Store
+__pycache__/

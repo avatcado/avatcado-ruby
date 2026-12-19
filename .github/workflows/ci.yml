@@ -1,0 +1,69 @@
+name: CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Ruby ${{ matrix.ruby }} with Rails ${{ matrix.rails || 'off' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ruby: "3.3"
+            rails: "8.0.5.2"
+          - ruby: "3.4"
+            rails: "8.1.4.1"
+          - ruby: "4.0"
+            rails: "8.1.4.1"
+          - ruby: "4.0"
+            rails: ""
+    env:
+      RAILS_VERSION: ${{ matrix.rails }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+      - name: Install development tools
+        run: |
+          gem install --no-document minitest:5.27.0 rbs:4.3.0
+          if [[ -n "$RAILS_VERSION" ]]; then
+            gem install --no-document "railties:$RAILS_VERSION" "activemodel:$RAILS_VERSION"
+          fi
+      - name: Check negative cases and documented examples
+        run: ruby scripts/test_gates.rb
+      - name: Verify the gem in a clean application
+        run: |
+          if [[ -z "$RAILS_VERSION" ]]; then unset RAILS_VERSION; fi
+          ruby scripts/verify_package.rb --out "$RUNNER_TEMP/dist"
+      - name: Identify the verified distribution
+        if: matrix.ruby == '4.0' && matrix.rails == ''
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=("$RUNNER_TEMP"/dist/*.gem)
+          [[ ${#files[@]} == 1 && -f "${files[0]}" && ! -L "${files[0]}" ]]
+          file="${files[0]}"
+          name=$(basename "$file")
+          [[ "$name" =~ ^avatcado-[0-9]+\.[0-9]+\.[0-9]+\.gem$ ]]
+          echo "file=$name" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.ruby == '4.0' && matrix.rails == ''
+        with:
+          name: candidate-${{ github.sha }}-${{ steps.package.outputs.digest }}-${{ steps.package.outputs.file }}
+          path: ${{ runner.temp }}/dist/*.gem
+          if-no-files-found: error
+          retention-days: 7
