@@ -1,0 +1,469 @@
+module Avatcado
+  VERSION: String
+  type json = nil | bool | Numeric | String | Array[json] | Hash[String, json]
+  type event = TestEvent | ValidationCompletedEvent | ValidationFailedEvent | BatchCompletedEvent
+  type recognition = :recognized | :unsupported | :malformed
+  type outcome = :valid | :invalid | :stale | :malformed | :unavailable
+  type headers = Hash[String, String | Array[String]]
+
+  class Response[DataType, MetaType] < Data
+    attr_reader data: DataType
+    attr_reader meta: MetaType
+    attr_reader status: Integer
+    attr_reader rate_limit: RateLimit
+  end
+
+  # Registry company details. An address can be unavailable.
+  class Company < Data
+    attr_reader name: String
+    attr_reader address: String?
+  end
+
+  # Completed VAT or GST check. Company and consultation number can be absent even for a valid answer.
+  class VATResult < Data
+    attr_reader valid: bool
+    def valid?: () -> bool
+    attr_reader vat_number: String
+    attr_reader country_code: String
+    attr_reader company: Company?
+    attr_reader requested_at: Time
+    attr_reader consultation_number: String?
+  end
+
+  # Completed customs registration check.
+  class EORIResult < Data
+    attr_reader valid: bool
+    def valid?: () -> bool
+    attr_reader eori_number: String
+    attr_reader country_code: String
+    attr_reader company: Company?
+    attr_reader requested_at: Time
+  end
+
+  # Metadata for submissions and webhook management requests.
+  class RequestInfo < Data
+    attr_reader request_id: String
+  end
+
+  # Metadata for tax rate queries. Only list responses supply the count.
+  class RatesMeta < Data
+    attr_reader request_id: String
+    attr_reader count: Integer?
+  end
+
+  # Metadata for a direct batch request. Each entry has its own registry provenance.
+  class BatchMeta < Data
+    attr_reader request_id: String
+    attr_reader request_duration_ms: Integer?
+    attr_reader mode: String?
+  end
+
+  # Per-item metadata. Historical callbacks can omit provenance. Older errors repeat the VAT number.
+  class ItemMeta < Data
+    attr_reader vat_number: String?
+    attr_reader source: String?
+    attr_reader source_status: String?
+    attr_reader cached: bool?
+    def cached?: () -> bool?
+    attr_reader stale: bool?
+    def stale?: () -> bool?
+    attr_reader cached_at: Time?
+  end
+
+  # Signed validation job metadata. Failures supply only a job request ID.
+  class WebhookMeta < Data
+    attr_reader request_id: String
+    attr_reader source: String?
+    attr_reader source_status: String?
+    attr_reader cached: bool?
+    def cached?: () -> bool?
+    attr_reader stale: bool?
+    def stale?: () -> bool?
+    attr_reader cached_at: Time?
+  end
+
+  # One completed check or one error. A negative validity flag is still a completed check.
+  class BatchItem < Data
+    attr_reader data: VATResult?
+    attr_reader error: ValidationError?
+    attr_reader meta: ItemMeta
+    def success?: () -> bool
+  end
+
+  # Counts for direct or completed batches. Succeeded includes completed negative checks.
+  class BatchSummary < Data
+    attr_reader total: Integer
+    attr_reader succeeded: Integer
+    attr_reader failed: Integer
+  end
+
+  # Ordered results, including duplicates and per-number errors.
+  class BatchResult < Data
+    attr_reader results: Array[BatchItem]
+    attr_reader summary: BatchSummary
+  end
+
+  # Per-item failure. Treat the message and number as sensitive.
+  class ValidationError < Data
+    attr_reader code: String
+    attr_reader message: String
+    attr_reader vat_number: String?
+  end
+
+  # Acceptance of an asynchronous job. Its request ID matches the signed callback.
+  class Submission < Data
+    attr_reader request_id: String
+    attr_reader status: String
+    attr_reader vat_number: String
+  end
+
+  # One entry rejected before dispatch.
+  class Rejection < Data
+    attr_reader vat_number: String
+    attr_reader error: ValidationError
+  end
+
+  # Acknowledgment of an asynchronous batch. A fully rejected batch has a nil batch ID.
+  class BatchSubmission < Data
+    attr_reader batch_id: String?
+    attr_reader status: String
+    attr_reader total: Integer
+    attr_reader accepted: Integer
+    attr_reader rejected: Array[Rejection]
+  end
+
+  # Tax rates in percentage points.
+  class VATRate < Data
+    attr_reader country_code: String
+    attr_reader country_name: String
+    attr_reader currency: String
+    attr_reader standard_rate: Numeric
+    attr_reader other_rates: Array[OtherRate]
+    attr_reader updated_at: Time
+  end
+
+  # Additional tax percentage and service-provided classification.
+  class OtherRate < Data
+    attr_reader rate: Numeric
+    attr_reader type: String
+  end
+
+  # HTTPS receiver configuration. The signing secret must remain server side.
+  class WebhookConfig < Data
+    attr_reader url: String
+    attr_reader signing_secret: String
+    attr_reader enabled: bool
+    def enabled?: () -> bool
+    attr_reader created_at: Time
+  end
+
+  # Confirmation that webhook configuration was removed.
+  class Deletion < Data
+    attr_reader deleted: bool
+    def deleted?: () -> bool
+  end
+
+  # Receiver outcome. HTTP success from the API can accompany a failed delivery.
+  class DeliveryOutcome < Data
+    attr_reader success: bool
+    def success?: () -> bool
+    attr_reader status_code: Integer?
+    attr_reader duration_ms: Integer
+  end
+
+  # One recorded receiver attempt.
+  class Delivery < Data
+    attr_reader id: String
+    attr_reader event_type: String
+    attr_reader url: String
+    attr_reader success: bool
+    def success?: () -> bool
+    attr_reader response_status: Integer?
+    attr_reader duration_ms: Integer?
+    attr_reader attempt_number: Integer
+    attr_reader created_at: Time
+  end
+
+  # A page of recorded deliveries.
+  class DeliveryPage < Data
+    attr_reader deliveries: Array[Delivery]
+    attr_reader has_more: bool
+    def has_more?: () -> bool
+    def next_cursor: () -> String?
+  end
+
+  # Full evidence for one attempt. Treat payload, headers and receiver text as sensitive.
+  class DeliveryDetail < Data
+    attr_reader id: String
+    attr_reader event_type: String
+    attr_reader url: String
+    attr_reader success: bool
+    def success?: () -> bool
+    attr_reader response_status: Integer?
+    attr_reader duration_ms: Integer?
+    attr_reader attempt_number: Integer
+    attr_reader created_at: Time
+    attr_reader request_payload: Hash[String, json]
+    attr_reader request_headers: Hash[String, String]
+    attr_reader response_body: String?
+  end
+
+  # Synthetic receiver test data.
+  class TestMessage < Data
+    attr_reader message: String
+  end
+
+  # The submitted number and optional requester for a failed job.
+  class FailedValidation < Data
+    attr_reader vat_number: String
+    attr_reader requester_vat_number: String?
+  end
+
+  # All accepted entries of an asynchronous batch, excluding inline rejections.
+  class BatchCompletion < Data
+    attr_reader batch_id: String
+    attr_reader results: Array[BatchItem]
+    attr_reader summary: BatchSummary
+  end
+
+  # A signed receiver test with no validation job.
+  class TestEvent < Data
+    attr_reader event: String
+    attr_reader data: TestMessage
+    attr_reader created_at: Time
+    def event_key: () -> nil
+  end
+
+  # A signed completed validation. Check data.valid? for the registry answer.
+  class ValidationCompletedEvent < Data
+    attr_reader event: String
+    attr_reader data: VATResult
+    attr_reader meta: WebhookMeta
+    attr_reader created_at: Time
+    def event_key: () -> String
+  end
+
+  # A signed failure to obtain an answer.
+  class ValidationFailedEvent < Data
+    attr_reader event: String
+    attr_reader data: FailedValidation
+    attr_reader error: ValidationError
+    attr_reader meta: WebhookMeta
+    attr_reader created_at: Time
+    def event_key: () -> String
+  end
+
+  # Signed results of an accepted batch.
+  class BatchCompletedEvent < Data
+    attr_reader event: String
+    attr_reader data: BatchCompletion
+    attr_reader created_at: Time
+    def event_key: () -> String
+  end
+
+  # A field that failed API validation. Its message may repeat input.
+  class FieldError < Data
+    attr_reader field: String
+    attr_reader message: String
+  end
+
+  # Registry provenance for one VAT request. Mode is test for synthetic answers.
+  class VATMeta < Data
+    attr_reader request_id: String
+    attr_reader request_duration_ms: Integer?
+    attr_reader mode: String?
+    attr_reader source: String
+    attr_reader source_status: String
+    attr_reader cached: bool
+    def cached?: () -> bool
+    attr_reader stale: bool
+    def stale?: () -> bool
+    attr_reader cached_at: Time?
+  end
+
+  # Registry provenance for one EORI request. Mode is test for synthetic answers.
+  class EORIMeta < Data
+    attr_reader request_id: String
+    attr_reader request_duration_ms: Integer?
+    attr_reader mode: String?
+    attr_reader source: String
+    attr_reader source_status: String
+    attr_reader cached: bool
+    def cached?: () -> bool
+    attr_reader stale: bool
+    def stale?: () -> bool
+    attr_reader cached_at: Time?
+  end
+
+  # Structured API error details. Treat the message and supplied numbers as private.
+  class Problem < Data
+    attr_reader code: String
+    attr_reader message: String?
+    attr_reader docs_url: String?
+    attr_reader vat_number: String?
+    attr_reader requester_vat_number: String?
+    attr_reader eori_number: String?
+    attr_reader plan: String?
+    attr_reader limit: Integer?
+    attr_reader resets_at: Time?
+    attr_reader upgrade_url: String?
+    attr_reader details: Array[FieldError]?
+  end
+
+  # Parsed quota, burst and waiting headers. Missing values are nil.
+  class RateLimit < Data
+    attr_reader limit: Integer?
+    attr_reader remaining: Integer?
+    attr_reader reset: Time?
+    attr_reader burst_limit: Integer?
+    attr_reader burst_remaining: Integer?
+    attr_reader retry_after: Numeric?
+  end
+
+  # Redacted operation timing. Request IDs are for private correlation.
+  class Attempt < Data
+    attr_reader method: String
+    attr_reader path: String
+    attr_reader request_id: String
+    attr_reader number: Integer
+    attr_reader status: Integer?
+    attr_reader elapsed: Numeric
+    attr_reader code: String?
+    attr_reader will_retry: bool
+    def will_retry?: () -> bool
+  end
+
+  class Error < StandardError
+    attr_reader status: Integer?
+    attr_reader code: String
+    attr_reader request_id: String?
+    attr_reader rate_limit: RateLimit?
+    def retryable?: () -> bool
+  end
+
+  class APIError < Error
+    attr_reader problem: Problem
+    attr_reader validation_id: String?
+  end
+
+  class AuthenticationError < APIError
+  end
+  class PermissionError < APIError
+  end
+  class InvalidRequestError < APIError
+  end
+  class NotFoundError < APIError
+  end
+  class RateLimitError < APIError
+  end
+  class UnavailableError < APIError
+  end
+  class ConfigurationError < Error
+  end
+  class NetworkError < Error
+  end
+  class TimeoutError < Error
+  end
+  class CancelledError < Error
+  end
+  class InvalidResponseError < Error
+  end
+  class WebhookError < Error
+  end
+
+  class Cancellation
+    def initialize: () -> void
+    def cancel: () -> nil
+    def cancelled?: () -> bool
+    def wait: (Numeric seconds) -> bool
+  end
+
+  module HTTP
+    class Request < Data
+      attr_reader method: String
+      attr_reader url: String
+      attr_reader headers: Hash[String, String]
+      attr_reader body: String?
+      attr_reader timeout: Float
+      attr_reader cancellation: Cancellation?
+      def self.new: (method: String, url: String, headers: Hash[String, String], body: String?, timeout: Numeric, cancellation: Cancellation?) -> instance
+    end
+
+    class Response < Data
+      attr_reader status: Integer
+      attr_reader headers: Hash[String, String]
+      attr_reader body: String
+      def self.new: (status: Integer, body: String, ?headers: Hash[String, String]) -> instance
+    end
+
+    interface _Transport
+      def call: (Request) -> Response
+    end
+
+    class Transport
+      def call: (Request) -> Response
+    end
+  end
+
+  class Client
+    attr_reader vat: VAT
+    attr_reader eori: EORI
+    attr_reader rates: Rates
+    attr_reader webhooks: Webhooks
+    def initialize: (api_key: String, ?base_url: String, ?timeout: Numeric, ?total_timeout: Numeric, ?retries: Integer, ?max_retry_delay: Numeric, ?transport: HTTP::_Transport, ?on_attempt: ^(Attempt) -> void) -> void
+  end
+
+  class VAT
+    def validate: (vat_number: String, ?requester_vat_number: String?, ?cache: bool?, ?fallback: bool?, ?request_id: String?, ?cancellation: Cancellation?) -> Response[VATResult, VATMeta]
+    def validate_batch: (vat_numbers: Array[String], ?requester_vat_number: String?, ?cache: bool?, ?fallback: bool?, ?request_id: String?, ?cancellation: Cancellation?) -> Response[BatchResult, BatchMeta]
+    def submit: (vat_number: String, ?requester_vat_number: String?, ?cache: bool?, ?fallback: bool?, ?request_id: String?, ?cancellation: Cancellation?) -> Response[Submission, RequestInfo]
+    def submit_batch: (vat_numbers: Array[String], ?requester_vat_number: String?, ?cache: bool?, ?fallback: bool?, ?request_id: String?, ?cancellation: Cancellation?) -> Response[BatchSubmission, RequestInfo]
+  end
+
+  class EORI
+    def validate: (eori_number: String, ?cache: bool?, ?request_id: String?, ?cancellation: Cancellation?) -> Response[EORIResult, EORIMeta]
+  end
+
+  class Rates
+    def list: (?request_id: String?, ?cancellation: Cancellation?) -> Response[Array[VATRate], RatesMeta]
+    def get: (country_code: String, ?request_id: String?, ?cancellation: Cancellation?) -> Response[VATRate, RatesMeta]
+  end
+
+  class Webhooks
+    def get_config: (?request_id: String?, ?cancellation: Cancellation?) -> Response[WebhookConfig, RequestInfo]
+    def set_config: (url: String, ?enabled: bool?, ?request_id: String?, ?cancellation: Cancellation?) -> Response[WebhookConfig, RequestInfo]
+    def delete_config: (?request_id: String?, ?cancellation: Cancellation?) -> Response[Deletion, RequestInfo]
+    def test: (?request_id: String?, ?cancellation: Cancellation?) -> Response[DeliveryOutcome, RequestInfo]
+    def list_deliveries: (?limit: Integer?, ?cursor: String?, ?status: String?, ?request_id: String?, ?cancellation: Cancellation?) -> Response[DeliveryPage, RequestInfo]
+    def get_delivery: (id: String, ?request_id: String?, ?cancellation: Cancellation?) -> Response[DeliveryDetail, RequestInfo]
+    def replay_delivery: (id: String, ?request_id: String?, ?cancellation: Cancellation?) -> Response[DeliveryOutcome, RequestInfo]
+  end
+
+  module Webhook
+    def self.verify: (body: String, headers: headers, secret: String, ?now: Time, ?tolerance: Integer) -> event
+  end
+
+  module Format
+    def self.vat: (untyped value) -> recognition
+    def self.eori: (untyped value) -> recognition
+  end
+
+  module Testing
+    class ExpectationError < StandardError
+    end
+
+    class Mock
+      attr_reader client: Client
+      def calls: () -> Integer
+      def vat: (String, outcome) -> self
+      def eori: (String, outcome) -> self
+      def respond: (method: String, path: String, body: untyped, ?status: Integer, ?headers: Hash[String, String], ?request_body: untyped) -> self
+      def fail: (method: String, path: String, ?request_body: untyped) -> self
+      def verify!: () -> true
+      def call: (HTTP::Request) -> HTTP::Response
+    end
+
+    def self.mock: [T] () { (Mock) -> T } -> T
+    def self.sign_webhook: (body: String, secret: String, ?now: Time) -> Hash[String, String]
+  end
+end
