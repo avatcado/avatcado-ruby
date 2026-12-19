@@ -1,0 +1,276 @@
+name: Publish to RubyGems
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit: { required: true, type: string }
+      pr: { required: true, type: string }
+      run: { required: true, type: string }
+      artifact: { required: true, type: string }
+      digest: { required: true, type: string }
+      version: { required: true, type: string }
+
+permissions: {}
+concurrency:
+  group: rubygems-publisher
+  cancel-in-progress: false
+
+env:
+  RELEASE_INPUTS: ${{ toJSON(inputs) }}
+  RELEASE_ENABLED: ${{ vars.RELEASE_ENABLED }}
+  RELEASE_ACTOR_ID: ${{ vars.RELEASE_ACTOR_ID }}
+  RELEASE_APPROVER_ID: ${{ vars.RELEASE_APPROVER_ID }}
+  RUBYGEMS_OWNER_ID: ${{ vars.RUBYGEMS_OWNER_ID }}
+  RUBYGEMS_OWNER_HANDLE: ${{ vars.RUBYGEMS_OWNER_HANDLE }}
+
+jobs:
+  verify:
+    if: github.repository_id == '1503245440' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 && vars.RELEASE_ENABLED == 'true' && github.actor_id == vars.RELEASE_ACTOR_ID && github.actor_id == '371108637'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: read
+    steps:
+      - &download
+        name: Read the original CI archive without extracting it
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run }}
+          artifact-ids: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/rubygems-input
+          merge-multiple: true
+          skip-decompress: true
+          digest-mismatch: error
+      - &review
+        name: Verify the tested tree, release authority and package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B -I -S - <<'PY'
+          import hashlib, http.client, io, json, os, pathlib, re, time, zipfile
+          from datetime import datetime
+
+          REPO, REPO_ID, CI, NAME, APPROVED, CORE = ["avatcado/avatcado-ruby",1503245440,460362997,"avatcado","70bcdeb3a0b0783cceb2dc0cc6027166f5ce868ac5a30625ee34ba2ff2f136d3","70bcdeb3a0b0783cceb2dc0cc6027166f5ce868ac5a30625ee34ba2ff2f136d3"]
+          FIELDS = ('commit', 'pr', 'run', 'artifact', 'digest', 'version')
+          SHA = r'(?!0{40}$)[a-f0-9]{40}'
+          CAP = 1024 * 1024
+
+          def require(test):
+              if not test:
+                  raise ValueError()
+
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+
+          def origin(repo):
+              require(repo['id'] == REPO_ID and repo['full_name'] == REPO)
+              require(repo['owner']['id'] == 295582348 and repo['private'] is False and repo['fork'] is False)
+
+          def review(env, read, registry, data, now):
+              require(env['GITHUB_REPOSITORY'] == REPO and env['GITHUB_REPOSITORY_ID'] == str(REPO_ID))
+              require(env['GITHUB_WORKFLOW_REF'] == REPO + '/.github/workflows/publish.yml@refs/heads/main')
+              require(env['GITHUB_REF'] == 'refs/heads/main' and env['GITHUB_REF_PROTECTED'] == 'true')
+              require(env['GITHUB_EVENT_NAME'] == 'workflow_dispatch' and env['GITHUB_RUN_ATTEMPT'] == '1')
+              require(env['RELEASE_ENABLED'] == 'true' and env['RELEASE_APPROVER_ID'] == '371061741')
+              require(env['RELEASE_ACTOR_ID'] == env['GITHUB_ACTOR_ID'] == '371108637')
+              release = json.loads(env['RELEASE_INPUTS'])
+              require(set(release) == set(FIELDS))
+              commit, pr, run, artifact, digest, version = [release[field] for field in FIELDS]
+              require(re.fullmatch(SHA, commit) and commit == env['GITHUB_SHA'])
+              require(digest == APPROVED and version == '0.1.0')
+              account, handle = env['RUBYGEMS_OWNER_ID'], env['RUBYGEMS_OWNER_HANDLE']
+              require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}', handle))
+              for value in (pr, run, artifact, account):
+                  require(re.fullmatch(r'[1-9]\d{0,15}', value) and int(value) < 2**53)
+              pull = read('pulls/' + pr)
+              origin(pull['base']['repo'])
+              origin(pull['head']['repo'])
+              require(pull['state'] == 'closed' and pull['merged'] is True and pull['number'] == int(pr))
+              require(pull['merge_commit_sha'] == commit and pull['base']['ref'] == 'main')
+              head = pull['head']['sha']
+              require(re.fullmatch(SHA, head))
+              job = read('actions/runs/' + run)
+              origin(job['repository'])
+              origin(job['head_repository'])
+              require(job['id'] == int(run) and job['run_attempt'] == 1 and job['head_sha'] == head)
+              require(job['event'] == 'pull_request' and job['path'] == '.github/workflows/ci.yml' and job['workflow_id'] == CI)
+              require(job['status'] == 'completed' and job['conclusion'] == 'success')
+              record = read('actions/artifacts/' + artifact)
+              owner = record['workflow_run']
+              require(owner['id'] == int(run) and owner['head_sha'] == head)
+              require(owner['repository_id'] == owner['head_repository_id'] == REPO_ID)
+              require(record['id'] == int(artifact) and record['expired'] is False)
+              require(0 < record['size_in_bytes'] == len(data) <= CAP and record['digest'] == 'sha256:' + sha(data))
+              tested = record['name'][10:50]
+              filename = NAME + '-' + version + '.gem'
+              require(re.fullmatch(SHA, tested) and record['name'] == f'candidate-{tested}-{digest}-{filename}')
+              with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                  item, = archive.infolist()
+                  require(item.orig_filename == item.filename == filename and not item.flag_bits & 1)
+                  require(item.external_attr >> 28 in (0, 8) and 0 < item.file_size <= CAP)
+                  package = archive.read(item)
+              require(sha(package) == digest)
+              merge = read('git/commits/' + tested)
+              main = read('commits/main')
+              require(merge['sha'] == tested and main['sha'] == commit)
+              require(merge['tree']['sha'] == main['commit']['tree']['sha'] and re.fullmatch(SHA, merge['tree']['sha']))
+              parent, = main['parents']
+              require(re.fullmatch(SHA, parent['sha']) and [p['sha'] for p in merge['parents']] == [parent['sha'], head])
+              require(len({parent['sha'], head, tested, commit, merge['tree']['sha']}) == 5)
+              require(registry('/api/v1/gems/' + NAME + '.json') is None)
+              require(registry('/api/v2/rubygems/' + NAME + '/versions/' + version + '.json') is None)
+              if NAME == 'avatcado-rails':
+                  core = registry('/api/v2/rubygems/avatcado/versions/0.1.0.json')
+                  require(core['name'] == 'avatcado' and core['version'] == '0.1.0' and core['platform'] == 'ruby')
+                  require(core['yanked'] is False and core['sha'] == CORE)
+                  upstream, = registry('/api/v1/gems/avatcado/owners.json')
+                  require(upstream['id'] == int(account) and upstream['handle'] == handle and upstream['role'] == 'owner')
+              statuses = read('commits/' + commit + '/statuses?per_page=100')
+              require(len(statuses) < 100)
+              context = 'Avatcado release / rubygems'
+              grant, = [s for s in statuses if s['context'].lower() == context.lower()]
+              actor = grant['creator']
+              require(actor['id'] == 371061741 and actor['type'] == 'Bot' and actor['login'] == 'avatcado-sdk-reporter[bot]')
+              require(grant['url'] == 'https://api.github.com/repos/' + REPO + '/statuses/' + commit)
+              require(grant['context'] == context and grant['state'] == 'success')
+              expected = '\n'.join(['v1', 'rubygems', str(REPO_ID), account, handle] + [release[f] for f in FIELDS])
+              require(grant['description'] == 'rubygems ' + sha(expected.encode()))
+              issued = datetime.fromisoformat(grant['created_at'].replace('Z', '+00:00'))
+              require(issued.tzinfo and 0 <= now - issued.timestamp() < 3600)
+              prefix = 'avatcado/releases/' + sha((REPO + '@' + version).encode()) + '/'
+              claim, = read('git/matching-refs/' + prefix)
+              require(claim['ref'] == 'refs/' + prefix + str(grant['id']))
+              require(claim['object']['type'] == 'commit' and claim['object']['sha'] == commit)
+              return package
+
+          def get(host, path, token=None):
+              con = http.client.HTTPSConnection(host, timeout=15)
+              try:
+                  headers = {'User-Agent':'Avatcado release verifier', 'Accept':'application/json', 'Cache-Control':'no-cache'}
+                  if token:
+                      require(host == 'api.github.com')
+                      headers['Authorization'] = 'Bearer ' + token
+                  con.request('GET', path, headers=headers)
+                  response = con.getresponse()
+                  if response.status == 404 and host == 'rubygems.org':
+                      return None
+                  require(response.status == 200)
+                  data = response.read(CAP + 1)
+                  require(len(data) <= CAP)
+                  return json.loads(data)
+              finally:
+                  con.close()
+
+          if __name__ == '__main__':
+              try:
+                  directory = pathlib.Path(os.environ['RUNNER_TEMP'])
+                  path, = (directory / 'rubygems-input').iterdir()
+                  require(path.is_file() and not path.is_symlink() and path.stat().st_size <= CAP)
+                  token = os.environ.pop('GH_TOKEN')
+                  read = lambda p: get('api.github.com', '/repos/' + REPO + '/' + p, token)
+                  registry = lambda p: get('rubygems.org', p)
+                  package = review(os.environ, read, registry, path.read_bytes(), time.time())
+                  with (directory / 'approved.gem').open('xb') as approved:
+                      approved.write(package)
+              except Exception:
+                  raise SystemExit('RubyGems authorization or artifact verification failed.')
+          PY
+
+  publish:
+    needs: verify
+    if: github.repository_id == '1503245440' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 && vars.RELEASE_ENABLED == 'true' && github.actor_id == vars.RELEASE_ACTOR_ID && github.actor_id == '371108637'
+    environment: rubygems
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: read
+      id-token: write
+    steps:
+      - *download
+      - *review
+      - name: Sign the exact approved bytes with GitHub OIDC
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 \
+            -o cosign https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64
+          echo '51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign' | sha256sum --check
+          chmod 0500 cosign
+          ./cosign sign-blob --yes --bundle bundle.json approved.gem
+      - name: Exchange a short-lived identity and submit the gem once
+        run: |
+          python3 -B -I -S - <<'PY'
+          import base64, hashlib, http.client, json, os, pathlib, re, time, urllib.parse
+          from datetime import datetime
+
+          def require(test):
+              if not test:
+                  raise ValueError()
+
+          def request(host, method, path, headers, body, expected):
+              con = http.client.HTTPSConnection(host, timeout=60)
+              try:
+                  con.request(method, path, body=body, headers=headers)
+                  response = con.getresponse()
+                  require(response.status == expected)
+                  if expected == 200 and method == 'POST':
+                      return
+                  data = response.read(65537)
+                  require(len(data) <= 65536)
+                  return json.loads(data)
+              finally:
+                  con.close()
+
+          def send(env, package, proof, transport):
+              inputs = json.loads(env['RELEASE_INPUTS'])
+              digest = hashlib.sha256(package).hexdigest()
+              require(digest == inputs['digest'] == '70bcdeb3a0b0783cceb2dc0cc6027166f5ce868ac5a30625ee34ba2ff2f136d3')
+              require(proof['mediaType'] == 'application/vnd.dev.sigstore.bundle.v0.3+json')
+              require(proof['messageSignature']['messageDigest'] == {
+                  'algorithm': 'SHA2_256', 'digest': base64.b64encode(bytes.fromhex(digest)).decode()})
+              require(proof['messageSignature']['signature'] and proof['verificationMaterial']['certificate']['rawBytes'])
+              require(len(proof['verificationMaterial']['tlogEntries']) == 1)
+              endpoint = urllib.parse.urlsplit(env['ACTIONS_ID_TOKEN_REQUEST_URL'])
+              require(endpoint.scheme == 'https' and re.fullmatch(r'[A-Za-z0-9.-]+\.actions\.githubusercontent\.com', endpoint.netloc))
+              require(endpoint.path.startswith('/') and endpoint.query and not endpoint.fragment)
+              require('audience' not in urllib.parse.parse_qs(endpoint.query, keep_blank_values=True))
+              path = endpoint.path + '?' + endpoint.query + '&audience=rubygems.org'
+              auth = {'Authorization': 'Bearer ' + env['ACTIONS_ID_TOKEN_REQUEST_TOKEN'], 'Accept': 'application/json'}
+              jwt = transport(endpoint.netloc, 'GET', path, auth, None, 200)['value']
+              require(isinstance(jwt, str) and 1 <= len(jwt) < 32768)
+              owner = env['RUBYGEMS_OWNER_ID']
+              require(re.fullmatch(r'[1-9]\d{0,15}', owner))
+              exchange = json.dumps({'jwt': jwt, 'owner': owner}).encode()
+              grant = transport('rubygems.org', 'POST', '/api/v1/oidc/trusted_publisher/exchange_token',
+                  {'Content-Type': 'application/json', 'Accept': 'application/json'}, exchange, 201)
+              require(grant['owner'] == env['RUBYGEMS_OWNER_HANDLE'] and grant['scopes'] == ['push_rubygem'])
+              expires = datetime.fromisoformat(grant['expires_at'].replace('Z', '+00:00'))
+              require(expires.tzinfo and 0 < expires.timestamp() - time.time() <= 960)
+              key = grant['rubygems_api_key']
+              require(re.fullmatch(r'rubygems_[A-Za-z0-9_-]{20,192}', key))
+              token = os.urandom(32).hex()
+              boundary = ('--' + token).encode('ascii')
+              body = (boundary + b'\r\nContent-Disposition: form-data; name="gem"; filename="avatcado-0.1.0.gem"\r\n'
+                  b'Content-Type: application/octet-stream\r\n\r\n' + package + b'\r\n' + boundary +
+                  b'\r\nContent-Disposition: form-data; name="attestations"\r\n\r\n' +
+                  json.dumps([proof]).encode() + b'\r\n' + boundary + b'--\r\n')
+              headers = {'Authorization': key, 'User-Agent': 'Avatcado release publisher',
+                         'Content-Type': 'multipart/form-data; boundary=' + token}
+              transport('rubygems.org', 'POST', '/api/v1/gems', headers, body, 200)
+
+          if __name__ == '__main__':
+              try:
+                  directory = pathlib.Path(os.environ['RUNNER_TEMP'])
+                  send(os.environ, (directory / 'approved.gem').read_bytes(),
+                       json.loads((directory / 'bundle.json').read_bytes()), request)
+              except Exception:
+                  raise SystemExit('RubyGems submission stopped. Reconcile this exact release before proceeding.')
+          PY
