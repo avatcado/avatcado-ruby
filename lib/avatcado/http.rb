@@ -55,6 +55,11 @@ module Avatcado
 
     # One Net::HTTP session per request. No implicit retries, redirects or proxy discovery.
     class Transport
+      # Net::HTTP can fail while inflating the body after the status arrived.
+      READ_ERRORS = [IOError, SystemCallError, Timeout::Error, OpenSSL::SSL::SSLError,
+                     Net::HTTPBadResponse, (Zlib::Error if defined?(Zlib::Error))].compact.freeze
+      private_constant :READ_ERRORS
+
       include Sensitive
 
       def call(request)
@@ -96,7 +101,7 @@ module Avatcado
             end
             raise EOFError if !strict && length && length.to_i != body.bytesize
           end
-        rescue IOError, SystemCallError, Timeout::Error, OpenSSL::SSL::SSLError, Net::HTTPBadResponse
+        rescue *READ_ERRORS
           # Let Net::HTTP unwind before recovering the status. Rescuing
           # inside its block would trigger a second read of the broken body.
           raise unless headers && !status.between?(200, 299)

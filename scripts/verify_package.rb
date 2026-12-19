@@ -37,6 +37,9 @@ module PackageCheck
     FormatTest#test_vat_and_gst_are_local_syntax_checks
     ReliabilityTest#test_supported_copy_and_paste_separators_work_remotely
     ReliabilityTest#test_duplicate_json_members_never_settle_a_registration_or_authorize_a_retry
+    ReliabilityTest#test_ambiguous_burst_fields_never_repeat_submissions
+    ReliabilityTest#test_invalid_unicode_or_json_never_authorizes_a_retry
+    ReliabilityTest#test_corrupt_gzip_preserves_terminal_status_without_retry
     ReliabilityTest#test_json_syntax_inside_strings_and_distinct_objects_is_data
     ReliabilityTest#test_incomplete_batch_cannot_shift_input_rows
     ReliabilityTest#test_invalid_source_metadata_never_confirms_registration
@@ -46,6 +49,7 @@ module PackageCheck
     ReliabilityTest#test_complete_http_frame_preserves_an_explicit_burst_refusal
     ReliabilityTest#test_missing_chunk_trailer_keeps_known_authentication_status
     ReliabilityTest#test_attempt_deadline_keeps_a_known_terminal_response
+    ReliabilityTest#test_read_timeout_discards_a_complete_looking_refusal
     ReliabilityTest#test_interrupted_terminal_http_status_stops_and_closes_session
     ReliabilityTest#test_total_deadline_and_cancellation_include_decoding
     ReliabilityTest#test_empty_signed_test_payload_is_rejected
