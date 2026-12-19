@@ -3,6 +3,7 @@
 require_relative "test_helper"
 require "avatcado/testing"
 require "stringio"
+require "zlib"
 
 class ReliabilityTest < Minitest::Test
   include Fixtures
@@ -31,6 +32,33 @@ class ReliabilityTest < Minitest::Test
     refusal = assert_raises(Avatcado::RateLimitError) { sdk.vat.submit(vat_number: "DE111111111") }
     refute refusal.retryable?
     assert_equal 1, attempts
+  end
+
+  def assert_no_burst_retry(raw)
+    attempts = 0
+    sdk = client(retries: 1) { attempts += 1; response(429, raw, "retry-after" => "0") }
+    refusal = assert_raises(Avatcado::RateLimitError) { sdk.vat.submit(vat_number: "DE111111111") }
+    refute refusal.retryable?
+    assert_equal 1, attempts
+  end
+
+  def test_ambiguous_burst_fields_never_repeat_submissions
+    raw = JSON.generate(BURST)
+    %w[code c\u006fde CODE C\u004fDE].each do |key|
+      assert_no_burst_retry(raw.sub('"code":') { %("#{key}":"quota_exceeded","code":) })
+    end
+    assert_no_burst_retry(raw.sub('"message":', '"MESSAGE":null,"message":'))
+    assert_no_burst_retry(raw.sub('"meta":', '"META":null,"meta":'))
+    assert_no_burst_retry(raw.sub('"request_id":', '"REQUEST_ID":null,"request_id":'))
+  end
+
+  def test_invalid_unicode_or_json_never_authorizes_a_retry
+    raw = JSON.generate(BURST)
+    assert_no_burst_retry(raw.b.sub("refused", "\xff".b))
+    assert_no_burst_retry(raw.chop)
+    assert_no_burst_retry(raw.chop + ",}")
+    assert_no_burst_retry(raw.sub('"error":') { '"extra":["\udc00"],"error":' })
+    assert_no_burst_retry(raw.sub('"error":') { '"extra":{"\udc00":true},"error":' })
   end
 
   def test_json_syntax_inside_strings_and_distinct_objects_is_data
@@ -151,10 +179,11 @@ class ReliabilityTest < Minitest::Test
       @ignore_eof = true
     end
 
-    def request(_message)
+    def request(message)
       @calls += 1
       socket = Net::BufferedIO.new(StringIO.new(@wire))
       reply = Net::HTTPResponse.read_new(socket)
+      reply.decode_content = message.decode_content
       reply.ignore_eof = @ignore_eof if reply.respond_to?(:ignore_eof=)
       reply.reading_body(socket, true) { yield reply }
     ensure
@@ -184,7 +213,7 @@ class ReliabilityTest < Minitest::Test
   end
 
   def test_complete_http_frame_preserves_an_explicit_burst_refusal
-    data = JSON.generate(BURST)
+    data = JSON.generate(BURST).sub('"code":') { '"extra":"\ud83e\udd51","c\u006fde":' }
     head = "HTTP/1.1 429 Rate Limit\r\nRetry-After: 0\r\nContent-Length: #{data.bytesize}\r\n\r\n"
     wire = FramedSession.new(head + data)
     Net::HTTP.stub(:new, wire) do
@@ -196,6 +225,23 @@ class ReliabilityTest < Minitest::Test
     end
   end
 
+  def test_corrupt_gzip_preserves_terminal_status_without_retry
+    data = Zlib.gzip(JSON.generate(BURST))
+    data.setbyte(-5, data.getbyte(-5) ^ 1)
+    [401, 429].each do |status|
+      head = "HTTP/1.1 #{status} Error\r\nContent-Encoding: gzip\r\nContent-Length: #{data.bytesize}\r\n\r\n"
+      wire = FramedSession.new(head.b + data)
+      Net::HTTP.stub(:new, wire) do
+        sdk = Avatcado::Client.new(api_key: KEY, base_url: "http://127.0.0.1:8080", retries: 1)
+        error = assert_raises(Avatcado::Error) { sdk.rates.list }
+        assert_equal status, error.status
+        refute error.retryable?
+        assert_equal 1, wire.calls
+        assert_equal 1, wire.closes
+      end
+    end
+  end
+
   def test_missing_chunk_trailer_keeps_known_authentication_status
     wire = FramedSession.new("HTTP/1.1 401 Denied\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n")
     Net::HTTP.stub(:new, wire) do
@@ -204,6 +250,36 @@ class ReliabilityTest < Minitest::Test
       refute error.retryable?
       assert_equal 1, wire.calls
       assert_equal 1, wire.closes
+    end
+  end
+
+  class TimedOutSession < Session
+    class TimedOutReply < BrokenReply
+      def read_body
+        yield JSON.generate(Fixtures::BURST)
+        raise Net::ReadTimeout
+      end
+    end
+
+    def request(_message)
+      @calls += 1
+      yield TimedOutReply.new(@status)
+    end
+  end
+
+  def test_read_timeout_discards_a_complete_looking_refusal
+    [401, 429].product([:read, :submit]).each do |status, operation|
+      wire = TimedOutSession.new(status)
+      Net::HTTP.stub(:new, wire) do
+        sdk = Avatcado::Client.new(api_key: KEY, base_url: "http://127.0.0.1:8080", retries: 1)
+        expected = status == 401 ? Avatcado::AuthenticationError : Avatcado::RateLimitError
+        error = assert_raises(expected) do
+          operation == :read ? sdk.rates.list : sdk.vat.submit(vat_number: "DE111111111")
+        end
+        refute error.retryable?
+        assert_equal 1, wire.calls
+        assert_equal 1, wire.closes
+      end
     end
   end
 
@@ -219,11 +295,12 @@ class ReliabilityTest < Minitest::Test
   end
 
   def test_attempt_deadline_keeps_a_known_terminal_response
-    [nil, Avatcado::Cancellation.new].each do |token|
-      wire = StalledSession.new(401)
+    [401, 429].product([nil, Avatcado::Cancellation.new]).each do |status, token|
+      wire = StalledSession.new(status)
       Net::HTTP.stub(:new, wire) do
         sdk = Avatcado::Client.new(api_key: KEY, base_url: "http://127.0.0.1:8080", retries: 1, timeout: 0.05)
-        error = assert_raises(Avatcado::AuthenticationError) { sdk.rates.list(cancellation: token) }
+        expected = status == 401 ? Avatcado::AuthenticationError : Avatcado::RateLimitError
+        error = assert_raises(expected) { sdk.rates.list(cancellation: token) }
         refute error.retryable?
         assert_equal 1, wire.calls
         assert_equal 1, wire.closes

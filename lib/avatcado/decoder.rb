@@ -26,8 +26,17 @@ module Avatcado
 
     def member_count(value)
       case value
-      when Hash then value.size + value.each_value.sum { |child| member_count(child) }
+      when Hash
+        # Older JSON parsers can decode an unpaired surrogate to invalid
+        # UTF-8 even though the original escaped bytes were valid.
+        value.sum do |key, child|
+          raise ArgumentError unless key.valid_encoding?
+          1 + member_count(child)
+        end
       when Array then value.sum { |child| member_count(child) }
+      when String
+        raise ArgumentError unless value.valid_encoding?
+        0
       else 0
       end
     end
@@ -216,6 +225,11 @@ module Avatcado
       raise InvalidResponseError.new(status:, rate_limit: limit, request_id:), cause: nil
     end
 
+    def unambiguous?(object, *names)
+      names.all? { |name| object.key?(name) && object.each_key.one? { |key| key.casecmp?(name) } }
+    end
+    private :unambiguous?
+
     def failure(reply, rate_limit, request_id, read)
       status = reply.status
       problem = nil
@@ -237,7 +251,8 @@ module Avatcado
         validation_id = meta["validation_id"].freeze if meta["validation_id"].is_a?(String)
         burst = status == 429 && problem.code == "burst_limit_exceeded" && !problem.message.to_s.strip.empty? &&
                 id.is_a?(String) && !id.strip.empty? && body.keys.none? { |key| key.casecmp?("data") } &&
-                body.keys.count { |key| key.casecmp?("error") } == 1
+                unambiguous?(body, "error", "meta") && unambiguous?(fields, "code", "message") &&
+                unambiguous?(meta, "request_id")
       rescue ArgumentError, KeyError, TypeError, RangeError, JSON::ParserError
         problem = record(Problem, { "code" => "invalid_response" })
       end

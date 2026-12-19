@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep known HTTP errors when compressed response data is damaged. Reject malformed Unicode and conflicting retry fields before repeating submissions.
+
 ## 0.1.0
 
 - Added 14 public operations for registration checks, tax rates, queued validation and webhook management.
