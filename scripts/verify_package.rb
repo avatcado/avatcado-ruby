@@ -31,6 +31,8 @@ module PackageCheck
     ClientTest#test_shared_client
     ContractTest#test_gateway_rejects_missing_or_unsuitable_targets
     ExamplesTest#test_checkout
+    ExamplesTest#test_checkout_matches_the_answer_to_the_requested_registration
+    ExamplesTest#test_one_simulation_marker_is_enough_to_keep_an_answer_out_of_live_records
     ExamplesTest#test_first_request_requires_test_key_and_validates_once
     ExamplesTest#test_receiver_handles_repeated_events_concurrently
     FormatTest#test_eori_is_distinct_from_vat
