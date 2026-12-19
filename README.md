@@ -20,11 +20,13 @@ ruby -Ilib examples/batch.rb
 
 | Scenario | Application decision |
 | --- | --- |
-| Valid registration | Verified |
-| Completed negative answer | Unregistered |
+| Positive test answer | Simulated valid |
+| Negative test answer | Simulated invalid |
 | Malformed VAT number | Correct format |
 | Registry outage | Retry later |
 | Stale cache | Review |
+
+Keep simulated answers out of live customer records. This example uses canonical VAT numbers and sends a mismatched reply for review. Only a matching, fresh registry answer can produce `Verified` or `Unregistered`.
 
 ## Install
 

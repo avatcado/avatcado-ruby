@@ -9,6 +9,12 @@ class GateTest < Minitest::Test
     complete = PackageCheck.required_tests.map { |name| "#{name} = 0.01 s = ." }.join("\n")
     report = complete + "\n#{PackageCheck.required_tests.size} runs, 873 assertions, 0 failures, 0 errors, 0 skips\n"
     assert PackageCheck.check_tests(report)
+    %w[
+      ExamplesTest#test_checkout_matches_the_answer_to_the_requested_registration
+      ExamplesTest#test_one_simulation_marker_is_enough_to_keep_an_answer_out_of_live_records
+    ].each do |name|
+      assert_raises(RuntimeError) { PackageCheck.check_tests(report.sub(name, "MissingTest#test_case")) }
+    end
     PackageCheck.required_tests.grep(/\AReliabilityTest#/).each do |name|
       assert_raises(RuntimeError) { PackageCheck.check_tests(report.sub(name, "MissingTest#test_case")) }
     end
