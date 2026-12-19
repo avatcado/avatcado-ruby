@@ -1,5 +1,7 @@
 # Avatcado for Ruby
 
+<img src="https://www.avatcado.com/logo-512.png" width="64" height="64" alt="" />
+
 [![CI](https://github.com/avatcado/avatcado-ruby/actions/workflows/ci.yml/badge.svg)](https://github.com/avatcado/avatcado-ruby/actions/workflows/ci.yml)
 [![Ruby 3.3+](https://img.shields.io/badge/Ruby-3.3%2B-CC342D)](https://www.ruby-lang.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
