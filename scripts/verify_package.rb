@@ -36,6 +36,8 @@ module PackageCheck
     FormatTest#test_eori_is_distinct_from_vat
     FormatTest#test_vat_and_gst_are_local_syntax_checks
     ReliabilityTest#test_supported_copy_and_paste_separators_work_remotely
+    ReliabilityTest#test_duplicate_json_members_never_settle_a_registration_or_authorize_a_retry
+    ReliabilityTest#test_json_syntax_inside_strings_and_distinct_objects_is_data
     ReliabilityTest#test_incomplete_batch_cannot_shift_input_rows
     ReliabilityTest#test_invalid_source_metadata_never_confirms_registration
     ReliabilityTest#test_webhook_management_requires_complete_evidence

@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
+# Ruby 4 can also have Minitest 6 installed, which moved stubs to another gem.
+gem "minitest", "5.27.0"
 require "minitest/autorun"
+require "minitest/mock"
 require "avatcado"
 
 module Fixtures

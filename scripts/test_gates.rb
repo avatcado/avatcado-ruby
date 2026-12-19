@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+gem "minitest", "5.27.0"
 require "minitest/autorun"
 require_relative "verify_package"
 

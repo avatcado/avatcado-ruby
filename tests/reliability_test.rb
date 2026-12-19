@@ -7,6 +7,39 @@ require "stringio"
 class ReliabilityTest < Minitest::Test
   include Fixtures
 
+  def test_duplicate_json_members_never_settle_a_registration_or_authorize_a_retry
+    valid = JSON.generate(POSITIVE)
+    prefixes = [
+      '{"d\u0061ta":null,',
+      '{"extra":{"valid":true,"v\u0061lid":false},',
+      '{"extra":[{"":false,"":true}],',
+      '{/* " */"extra":false,"extra":true,'
+    ]
+    _, warnings = capture_io do
+      prefixes.each do |prefix|
+        raw = prefix + valid.delete_prefix("{")
+        error = assert_raises(Avatcado::InvalidResponseError) do
+          client { response(200, raw) }.vat.validate(vat_number: "DE111111111")
+        end
+        assert_nil error.cause
+      end
+    end
+    assert_empty warnings
+    burst = '{"err\u006fr":null,' + JSON.generate(BURST).delete_prefix("{")
+    attempts = 0
+    sdk = client(retries: 1) { attempts += 1; response(429, burst, "retry-after" => "0") }
+    refusal = assert_raises(Avatcado::RateLimitError) { sdk.vat.submit(vat_number: "DE111111111") }
+    refute refusal.retryable?
+    assert_equal 1, attempts
+  end
+
+  def test_json_syntax_inside_strings_and_distinct_objects_is_data
+    punctuation = %q{https://example.test/a:b/\"quoted\":/* text */} + "\\"
+    extra = [{ "name:\"" => punctuation }, { "name:\"" => "A:B" }]
+    valid = JSON.generate(POSITIVE.merge(extra:)).sub("A:B") { 'A\u003aB' }
+    assert client { response(200, valid) }.vat.validate(vat_number: "DE111111111").data.valid?
+  end
+
   def test_incomplete_batch_cannot_shift_input_rows
     direct = { data: { results: [POSITIVE], summary: { total: 1, succeeded: 1, failed: 0 } },
                meta: { request_id: "offline" } }

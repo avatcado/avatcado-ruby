@@ -12,22 +12,43 @@ module Avatcado
       504 => UnavailableError
     }.freeze
 
-    # Older JSON gems otherwise accept duplicate object keys silently.
-    class UniqueObject < Hash
-      def []=(name, value)
-        raise ArgumentError if key?(name)
-        super
-      end
-    end
-
     def parse(body)
       raise ArgumentError unless body.is_a?(String) && body.bytesize <= MAX_BYTES
       text = body.dup.force_encoding(Encoding::UTF_8)
       raise ArgumentError unless text.valid_encoding?
-      result = JSON.parse(text, object_class: UniqueObject, max_nesting: 64)
-      raise ArgumentError unless result.is_a?(Hash)
+      # Some bundled JSON versions collapse keys before calling a custom
+      # Hash. Others have an unsafe duplicate-key error path (CVE-2026-33210).
+      # Parse silently and reject any lost members before using the result.
+      result = JSON.parse(text, allow_duplicate_key: true, allow_comments: false, max_nesting: 64)
+      raise ArgumentError unless result.is_a?(Hash) && member_count(result) == wire_member_count(text)
       result
     end
+
+    def member_count(value)
+      case value
+      when Hash then value.size + value.each_value.sum { |child| member_count(child) }
+      when Array then value.sum { |child| member_count(child) }
+      else 0
+      end
+    end
+
+    # Each JSON member has one colon outside a quoted string. Escapes consume
+    # the next character. Reject nonstandard comments outside strings.
+    def wire_member_count(text)
+      count = 0
+      quoted = false
+      text.scan(%r{\\.|["/:]}m) do |token|
+        if token == '"'
+          quoted = !quoted
+        elsif !quoted
+          raise ArgumentError unless token == ":"
+          count += 1
+        end
+      end
+      raise ArgumentError if quoted
+      count
+    end
+    private :member_count, :wire_member_count
 
     def freeze_json(value)
       case value

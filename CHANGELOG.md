@@ -8,3 +8,4 @@
 - Added clean gem verification for plain Ruby and Rails consumers.
 - Hardened batch accounting, provenance checks, webhook evidence and cancellation during decoding.
 - Suppressed unsafe retries after incomplete error bodies or ambiguous delay headers and aligned local and remote handling of pasted identifiers.
+- Rejected duplicate JSON members in responses and signed webhook bodies across bundled Ruby JSON versions.
