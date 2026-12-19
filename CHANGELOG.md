@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The checkout example labels simulated answers and sends mismatched VAT numbers for review.
+
 ## 0.1.0
 
 - Added 14 public operations for registration checks, tax rates, queued validation and webhook management.

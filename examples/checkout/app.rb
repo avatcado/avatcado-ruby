@@ -18,7 +18,11 @@ class Checkout
 
   def decision(number)
     result = @client.vat.validate(vat_number: number)
+    return "Review" unless result.data.vat_number == number
     return "Review" if result.meta.stale? || result.meta.cached? || result.meta.source_status != "live"
+    if result.meta.mode == "test" || result.meta.source == "test"
+      return result.data.valid? ? "Simulated valid" : "Simulated invalid"
+    end
 
     result.data.valid? ? "Verified" : "Unregistered"
   rescue Avatcado::InvalidRequestError => e
